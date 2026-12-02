@@ -43,6 +43,7 @@ interface TransactionsViewProps {
   onOpenImport: () => void;
   onUpdate: (id: string, updates: Partial<Transaction>) => void;
   onBulkUpdate: (ids: string[], updates: Partial<Transaction>) => void;
+  onBulkDelete?: (ids: string[]) => Promise<boolean>;
   onDelete: (id: string) => void;
   onRemember: (merchant: string, categoryId: string, categoryName: string, subcategoryName: string) => void;
   onApplyMemory: (list: Transaction[]) => void;
@@ -117,7 +118,7 @@ const TransactionsView: React.FC<TransactionsViewProps> = (p) => {
     availableBanks, filterBank, onFilterBank, filterType, onFilterType,
     filterCategory, onFilterCategory, filterSubcategory, onFilterSubcategory,
     filterRecentlyAdded, onFilterRecentlyAdded, onResetFilters,
-    latestByBank, onOpenImport, onUpdate, onBulkUpdate, onDelete, onRemember, onApplyMemory, applyingMemory, onLogout,
+    latestByBank, onOpenImport, onUpdate, onBulkUpdate, onBulkDelete, onDelete, onRemember, onApplyMemory, applyingMemory, onLogout,
     startWith, onStarted, selectOnStart, onSelected,
   } = p;
   const isLg = useMedia('(min-width: 1024px)');
@@ -273,6 +274,9 @@ const TransactionsView: React.FC<TransactionsViewProps> = (p) => {
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
+  // Deleting the selected payments: asks first (it can't be undone)
+  const [askBulkDelete, setAskBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const startSelecting = (firstId?: string) => {
     setSelectedId(null);
     setSelecting(true);
@@ -808,6 +812,7 @@ const TransactionsView: React.FC<TransactionsViewProps> = (p) => {
                   {allShownPicked ? 'Clear selection' : `Select all ${list.length.toLocaleString('en-GB')}`}
                 </button>
               </div>
+              {onBulkDelete && <button onClick={() => setAskBulkDelete(true)} disabled={!picked.size} className="shrink-0 h-10 px-3.5 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-400 text-[13.5px] font-semibold disabled:opacity-40 hover:bg-rose-50 dark:hover:bg-rose-950/40">Delete</button>}
               <button onClick={() => setBulkOpen(true)} disabled={!picked.size} className="shrink-0 h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[13.5px] font-semibold disabled:opacity-40">Recategorise</button>
               <button onClick={stopSelecting} aria-label="Stop selecting" className="shrink-0 w-10 h-10 rounded-xl border border-slate-200 dark:border-neutral-600 text-slate-500 flex items-center justify-center"><X size={16} /></button>
             </div>
@@ -842,6 +847,37 @@ const TransactionsView: React.FC<TransactionsViewProps> = (p) => {
         onToast={setToast}
       />
 
+      {askBulkDelete && (() => {
+        const dates = pickedTx.map(t => t.date.slice(0, 10)).sort();
+        const fmtD = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+        const range = dates.length ? (dates[0] === dates[dates.length - 1] ? fmtD(dates[0]) : `${fmtD(dates[0])} – ${fmtD(dates[dates.length - 1])}`) : '';
+        const n = picked.size;
+        return (
+          <div className="fixed inset-0 z-[130] flex items-end md:items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Delete payments">
+            <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => !bulkDeleting && setAskBulkDelete(false)} />
+            <div className="relative w-full max-w-sm rounded-2xl bg-white dark:bg-neutral-800 border border-slate-100 dark:border-neutral-700 shadow-2xl p-5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-neutral-100">Delete {n} {n === 1 ? 'payment' : 'payments'}?</h3>
+              <p className="mt-1.5 text-[13px] text-slate-600 dark:text-neutral-300">{gbp(pickedTotal)} · {range}</p>
+              <p className="mt-2 text-[12.5px] text-rose-700 dark:text-rose-400">They're removed for good and can't be brought back. You can import the statement again afterwards.</p>
+              <div className="mt-4 flex gap-2.5">
+                <button onClick={() => setAskBulkDelete(false)} disabled={bulkDeleting} className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-neutral-600 text-sm font-semibold text-slate-600 dark:text-neutral-300">Keep them</button>
+                <button
+                  disabled={bulkDeleting}
+                  onClick={async () => {
+                    setBulkDeleting(true);
+                    const ok = await onBulkDelete!(Array.from(picked));
+                    setBulkDeleting(false);
+                    setAskBulkDelete(false);
+                    if (ok) { stopSelecting(); setToast(`Deleted ${n} ${n === 1 ? 'payment' : 'payments'}`); }
+                    else setToast("Couldn't delete them. Check your connection and try again.");
+                  }}
+                  className="flex-1 h-11 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-60"
+                >{bulkDeleting ? 'Deleting…' : `Delete ${n}`}</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       <BulkRecategorise
         open={bulkOpen}
         onClose={() => setBulkOpen(false)}

@@ -1162,6 +1162,20 @@ const App: React.FC = () => {
     }
   };
 
+  // Deletes several payments in one go (from select mode). If the delete fails they come back.
+  const deleteTransactions = async (ids: string[]): Promise<boolean> => {
+    const gone = new Set(ids);
+    const removed = transactions.filter(t => gone.has(t.id));
+    setTransactions(prev => prev.filter(t => !gone.has(t.id)));
+    const { error } = await supabase.from('Transactions').delete().in('id', ids.map(id => parseInt(id, 10)));
+    if (error) {
+      console.error('Supabase bulk delete error:', error);
+      setTransactions(prev => [...prev, ...removed]);
+      return false;
+    }
+    return true;
+  };
+
   const updateTransaction = async (id: string, updates: Partial<Transaction>) => {
     console.log('=== UPDATE TRANSACTION ===');
     console.log('ID:', id, 'Updates:', updates);
@@ -2390,6 +2404,7 @@ const App: React.FC = () => {
               onOpenImport={() => setImportOpen(true)}
               onUpdate={updateTransaction}
               onBulkUpdate={updateTransactionsBulk}
+              onBulkDelete={deleteTransactions}
               onDelete={deleteTransaction}
               onRemember={rememberMerchant}
               onApplyMemory={applyMerchantMemory}

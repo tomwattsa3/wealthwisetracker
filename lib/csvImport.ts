@@ -65,8 +65,19 @@ const isPlausibleTransactionYear = (dateStr: string | null): boolean => {
 // are tried and whichever produces a plausible, recent year wins — guessing wrong here used to
 // silently fail validation and fall all the way through to defaulting to today's date instead
 // of the real transaction date.
-const parseTransactionDate = (rawDate: string): string => {
-  const trimmed = String(rawDate).trim();
+const MONTH_NAMES: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+const monthFromName = (m: string) => MONTH_NAMES[m.toLowerCase().slice(0, m.toLowerCase().startsWith('sept') ? 4 : 3)] || 0;
+const fullYear = (y: string) => (y.length === 2 ? 2000 + Number(y) : Number(y));
+
+// Reads a statement date into YYYY-MM-DD, or null when it can't be read for sure. Handles
+// DD/MM/YYYY (and - or .), two-digit years, a time after the date ("01/10/2026 14:32"),
+// ISO dates (with or without a time), YYYY/MM/DD, written months ("1 Oct 2026", "01-Oct-26",
+// "Oct 1, 2026") and 8-digit compact dates. It never guesses: an unreadable date stops the
+// import instead of quietly becoming today's date.
+const parseTransactionDate = (rawDate: string): string | null => {
+  // Drop a time after the date (space or T, then hh:mm…)
+  const trimmed = String(rawDate ?? '').trim().replace(/[T\s]+\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*(am|pm)?\s*(Z|[+-]\d{2}:?\d{2})?$/i, '').trim();
+  if (!trimmed) return null;
 
   const compactMatch = trimmed.match(/^(\d{8})$/);
   if (compactMatch) {
@@ -75,30 +86,26 @@ const parseTransactionDate = (rawDate: string): string => {
     const asDdmmyyyy = buildDateString(Number(digits.slice(4, 8)), Number(digits.slice(2, 4)), Number(digits.slice(0, 2)));
     if (isPlausibleTransactionYear(asYyyymmdd)) return asYyyymmdd!;
     if (isPlausibleTransactionYear(asDdmmyyyy)) return asDdmmyyyy!;
-    if (asYyyymmdd) return asYyyymmdd;
-    if (asDdmmyyyy) return asDdmmyyyy;
+    return null;
   }
 
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    const [, year, month, day] = isoMatch;
-    const built = buildDateString(Number(year), Number(month), Number(day));
-    if (built) return built;
-  }
+  // 2026-10-01, 2026/10/01, 2026.10.01
+  const ymd = trimmed.match(/^(\d{4})[\-\/.](\d{1,2})[\-\/.](\d{1,2})$/);
+  if (ymd) return buildDateString(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
 
-  const dmyMatch = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-  if (dmyMatch) {
-    const [, day, month, year] = dmyMatch;
-    const built = buildDateString(Number(year), Number(month), Number(day));
-    if (built) return built;
-  }
+  // 01/10/2026, 1-10-26, 01.10.2026 (UK order: day first)
+  const dmy = trimmed.match(/^(\d{1,2})[\-\/.](\d{1,2})[\-\/.](\d{2}|\d{4})$/);
+  if (dmy) return buildDateString(fullYear(dmy[3]), Number(dmy[2]), Number(dmy[1]));
 
-  const fallback = new Date(rawDate);
-  if (!isNaN(fallback.getTime())) {
-    return `${fallback.getFullYear()}-${pad2(fallback.getMonth() + 1)}-${pad2(fallback.getDate())}`;
-  }
-  const today = new Date();
-  return `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
+  // 1 Oct 2026, 01-Oct-26, 1st October 2026
+  const dMonY = trimmed.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\-\/.]+([A-Za-z]{3,9})[\s\-\/.,]+(\d{2}|\d{4})$/);
+  if (dMonY && monthFromName(dMonY[2])) return buildDateString(fullYear(dMonY[3]), monthFromName(dMonY[2]), Number(dMonY[1]));
+
+  // Oct 1, 2026 / October 01 2026
+  const monDY = trimmed.match(/^([A-Za-z]{3,9})[\s\-\/.]+(\d{1,2})(?:st|nd|rd|th)?[\s,\-\/.]+(\d{2}|\d{4})$/);
+  if (monDY && monthFromName(monDY[1])) return buildDateString(fullYear(monDY[3]), monthFromName(monDY[1]), Number(monDY[2]));
+
+  return null;
 };
 
 // `error` is set (and `transactions` empty) when the file can't be used.
@@ -170,11 +177,19 @@ const buildTransactions = async (
 
   const staged: StagedRow[] = [];
   const monthsNeedingRate = new Set<string>();
+  // Dates that couldn't be read (the import stops and shows a couple of them)
+  const unreadableDates: string[] = [];
 
   data.forEach((row) => {
       const rawDate = row[dateCol];
       const rawDesc = descCol ? row[descCol] : 'Unknown Transaction';
-      const dateStr = parseTransactionDate(rawDate);
+      const parsedDate = parseTransactionDate(rawDate);
+      if (!parsedDate) {
+        // A blank line at the end of a file is fine to skip; any other unreadable date stops the import
+        if (String(rawDate ?? '').trim() || Object.values(row).some(v => String(v ?? '').trim())) unreadableDates.push(String(rawDate ?? '').trim() || '(empty)');
+        return;
+      }
+      const dateStr = parsedDate;
       const month = dateStr.slice(0, 7);
 
       let amountGBP = 0;
@@ -258,6 +273,11 @@ const buildTransactions = async (
           isIncome, bankName, categoryId, categoryName, subcategoryName, wasAutoCategorized
       });
   });
+
+  if (unreadableDates.length) {
+    const examples = Array.from(new Set(unreadableDates)).slice(0, 2).map(d => `"${d}"`).join(' and ');
+    return { transactions: [], autoCount: 0, error: `Couldn't read the date on ${unreadableDates.length} ${unreadableDates.length === 1 ? 'row' : 'rows'} (e.g. ${examples}), so nothing was imported. Send me that date format and I'll add it.` };
+  }
 
   // Fetch each distinct month's historical GBP->AED rate once, in parallel.
   const rateByMonth = new Map<string, number>();
